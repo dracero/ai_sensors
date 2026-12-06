@@ -457,11 +457,15 @@ const apiBase = import.meta.env.PUBLIC_API_URL || '';
           const updateFromCoords = async (newLat, newLon) => {
             el('loc-lat').value = newLat.toFixed(4);
             el('loc-lon').value = newLon.toFixed(4);
-            await postJson('/api/location', {
+            el('loc-name').value = 'Resolviendo región vía MCP...';
+            const res = await postJson('/api/location', {
               latitude: newLat,
               longitude: newLon,
-              name: el('loc-name').value || `${newLat.toFixed(4)}, ${newLon.toFixed(4)}`,
+              auto_resolve: true,
             });
+            if (res?.location?.name) {
+              el('loc-name').value = res.location.name;
+            }
           };
 
           mapInstance.on('click', (ev) => {
@@ -478,15 +482,23 @@ const apiBase = import.meta.env.PUBLIC_API_URL || '';
         }
       }
 
-      async function setPresetLocation(name, lat, lon) {
-        el('loc-name').value = name;
+      async function setPresetLocation(name, lat, lon, autoResolve = false) {
+        el('loc-name').value = autoResolve ? 'Resolviendo región vía MCP...' : name;
         el('loc-lat').value = String(lat);
         el('loc-lon').value = String(lon);
         if (mapInstance && mapMarker) {
           mapMarker.setLatLng([lat, lon]);
           mapInstance.setView([lat, lon], 11);
         }
-        await postJson('/api/location', { latitude: lat, longitude: lon, name });
+        const res = await postJson('/api/location', {
+          latitude: lat,
+          longitude: lon,
+          name: autoResolve ? null : name,
+          auto_resolve: autoResolve,
+        });
+        if (res?.location?.name) {
+          el('loc-name').value = res.location.name;
+        }
       }
 
       function connectSSE() {
@@ -568,6 +580,14 @@ const apiBase = import.meta.env.PUBLIC_API_URL || '';
           const evt = JSON.parse(e.data);
           addTrace('system', 'SISTEMA', evt.data.message, evt.timestamp);
           if (evt.data.settings) applySettings(evt.data.settings);
+          if (evt.data.gemini) {
+            el('gemini-label').textContent = `${evt.data.gemini.model || 'gemini-3.6-flash'} · Key #${evt.data.gemini.active_key_index || 1}/${evt.data.gemini.key_count || 1}`;
+          }
+          if (evt.data.location) {
+            el('loc-name').value = evt.data.location.name || el('loc-name').value;
+            el('loc-lat').value = String(evt.data.location.latitude ?? el('loc-lat').value);
+            el('loc-lon').value = String(evt.data.location.longitude ?? el('loc-lon').value);
+          }
         });
       }
 
@@ -615,10 +635,9 @@ const apiBase = import.meta.env.PUBLIC_API_URL || '';
       });
 
       el('btn-save-loc').addEventListener('click', () => {
-        const name = el('loc-name').value;
         const lat = parseFloat(el('loc-lat').value);
         const lon = parseFloat(el('loc-lon').value);
-        setPresetLocation(name, lat, lon);
+        setPresetLocation('', lat, lon, true);
       });
       el('loc-sp-ar').addEventListener('click', () => setPresetLocation('San Pedro, AR', -33.6795, -59.6669));
       el('loc-junin').addEventListener('click', () => setPresetLocation('Junín, AR', -34.5838, -60.9433));
