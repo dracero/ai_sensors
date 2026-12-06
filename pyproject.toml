@@ -11,6 +11,9 @@ dependencies = [
     "mcp",
     "httpx",
     "nest_asyncio",
+    "fastapi",
+    "uvicorn",
     "matplotlib>=3.10.8",
     "numpy>=2.4.0",
+    "langsmith>=0.16.9",
 ]

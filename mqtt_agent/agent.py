@@ -8,9 +8,12 @@ import os
 from dotenv import load_dotenv
 import paho.mqtt.client as mqtt
 from google.adk.agents import Agent
+from langsmith import traceable
+from gemini_config import get_gemini_model
 
 # Import sensor tools from MCP server
 from mcp_sensor_server.server import (
+    create_mqtt_client,
     start_mqtt_listener,
     get_sensor_data,
     get_temperature,
@@ -23,11 +26,12 @@ from mcp_sensor_server.server import (
 load_dotenv()
 
 # Configuration
-MQTT_BROKER = os.getenv("MQTT_BROKER", "mqtt-dashboard.com")
-MQTT_PORT = int(os.getenv("MQTT_PORT", "1883"))
-MQTT_TOPIC_COMMAND = os.getenv("MQTT_TOPIC_COMMAND", "esp32-sub")
+MQTT_BROKER = os.getenv("MQTT_BROKER", "af18b151.ala.eu-central-1.emqxsl.com")
+MQTT_PORT = int(os.getenv("MQTT_PORT", "8883"))
+MQTT_TOPIC_COMMAND = os.getenv("MQTT_TOPIC_COMMAND", "fadena/riego/cmd")
 
 
+@traceable(name="mqtt_send_command", run_type="tool")
 def send_irrigation_command(command: str) -> dict:
     """
     Send an irrigation command to the ESP32 device via MQTT.
@@ -57,13 +61,15 @@ def send_irrigation_command(command: str) -> dict:
     
     try:
         # Create a temporary client for publishing
-        client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
+        client = create_mqtt_client()
         client.connect(MQTT_BROKER, MQTT_PORT, 60)
+        client.loop_start()
         
-        # Publish the command with QoS 2 for guaranteed delivery
-        result = client.publish(MQTT_TOPIC_COMMAND, command, qos=2)
+        # Publish the command (ESP32 subscribes with QoS 0)
+        result = client.publish(MQTT_TOPIC_COMMAND, command, qos=0)
         result.wait_for_publish(timeout=10)
         
+        client.loop_stop()
         client.disconnect()
         
         command_descriptions = {
@@ -101,7 +107,7 @@ def get_mqtt_status() -> dict:
         "mqtt_connected": is_mqtt_connected(),
         "broker": MQTT_BROKER,
         "port": MQTT_PORT,
-        "sensor_topic": os.getenv("MQTT_TOPIC_SENSOR", "fadena/test"),
+        "sensor_topic": os.getenv("MQTT_TOPIC_SENSOR", "fadena/riego/estado"),
         "command_topic": MQTT_TOPIC_COMMAND,
         "last_sensor_data": sensor_data
     }
@@ -118,7 +124,7 @@ MQTT_TOOLS = [
 # Create the MQTT Agent
 mqtt_agent = Agent(
     name="mqtt_agent",
-    model="gemini-2.0-flash",
+    model=get_gemini_model(),
     description="Agent that communicates with ESP32 via MQTT for sensor data and irrigation commands.",
     instruction="""You are an MQTT communication agent specialized in IoT irrigation systems.
 

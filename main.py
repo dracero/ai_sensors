@@ -10,14 +10,19 @@ import sys
 import time
 import asyncio
 from dotenv import load_dotenv
+from gemini_config import (
+    init_api_keys,
+    is_quota_error,
+    rotate_api_key,
+    get_key_count,
+)
 
-# Load environment variables first
+# Load environment variables and initialize Gemini API key rotation
 load_dotenv()
 
-# Verify API key is set
-if not os.getenv("GOOGLE_API_KEY"):
-    print("ERROR: GOOGLE_API_KEY not found in .env file")
-    print("Please add your Gemini API key to the .env file")
+if not init_api_keys():
+    print("ERROR: GEMINI_API_KEY not found in .env file")
+    print("Please add your Gemini API key(s) to the .env file")
     sys.exit(1)
 
 # Import agents and tools
@@ -177,17 +182,29 @@ async def run_with_adk_chat():
             
             print("Agent: ", end="", flush=True)
             
-            # Run the agent
-            async for event in runner.run_async(
-                session_id=session.id,
-                user_id="user1",
-                new_message=AdkMessage(role="user", text=user_input)
-            ):
-                if hasattr(event, 'content') and event.content:
-                    if hasattr(event.content, 'parts'):
-                        for part in event.content.parts:
-                            if hasattr(part, 'text'):
-                                print(part.text, end="", flush=True)
+            # Run the agent with automatic API key rotation on quota errors
+            max_attempts = max(1, get_key_count())
+            for attempt in range(max_attempts):
+                try:
+                    async for event in runner.run_async(
+                        session_id=session.id,
+                        user_id="user1",
+                        new_message=AdkMessage(role="user", text=user_input)
+                    ):
+                        if hasattr(event, 'content') and event.content:
+                            if hasattr(event.content, 'parts'):
+                                for part in event.content.parts:
+                                    if hasattr(part, 'text'):
+                                        print(part.text, end="", flush=True)
+                    break
+                except Exception as e:
+                    if is_quota_error(e) and attempt < max_attempts - 1:
+                        new_idx = rotate_api_key([orchestrator_agent, mqtt_agent, mcp_agent])
+                        if new_idx is not None:
+                            print(f"\n[WARN] API key agotada, rotando a clave #{new_idx}/{max_attempts}...")
+                            print("Agent: ", end="", flush=True)
+                            continue
+                    raise
             print()  # New line after response
             
         except KeyboardInterrupt:

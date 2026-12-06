@@ -40,3 +40,8 @@ env/
 
 # Logs
 *.log
+
+# Frontend (Astro)
+frontend/node_modules/
+frontend/dist/
+frontend/.astro/
