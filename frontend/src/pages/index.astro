@@ -1,0 +1,645 @@
+---
+import '../styles/dashboard.css';
+
+const apiBase = import.meta.env.PUBLIC_API_URL || '';
+---
+
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Riego IoT · Pipeline Multi-Agente en Vivo</title>
+    <link
+      rel="stylesheet"
+      href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+      crossorigin=""
+    />
+    <script
+      src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+      crossorigin=""
+    ></script>
+  </head>
+  <body>
+    <div class="app-shell">
+      <!-- Top Bar -->
+      <header class="topbar">
+        <div class="brand">
+          <h1>🌱 Sistema de Riego IoT · Multi-Agente en Vivo</h1>
+          <p>Flujo en tiempo real: ESP32 (EMQX Cloud TLS) → Agentes IA (Gemini 3.6) → Comando MQTT</p>
+        </div>
+
+        <div class="status-pills">
+          <span class="pill">
+            <span id="mqtt-dot" class="dot"></span>
+            <span id="mqtt-label">EMQX TLS: conectando...</span>
+          </span>
+          <span class="pill">
+            <span id="sse-dot" class="dot"></span>
+            <span id="sse-label">Stream: conectando...</span>
+          </span>
+          <span class="pill">
+            <span id="gemini-label">Gemini 3.6 · Key #1</span>
+          </span>
+          <button id="toggle-ai" class="toggle-btn active" type="button">IA Gemini: ON</button>
+          <button id="toggle-auto" class="toggle-btn active" type="button">Auto-MQTT: ON</button>
+        </div>
+      </header>
+
+      <!-- Visual 4-Stage Pipeline -->
+      <div class="section-title">
+        <span>Flujo de Procesamiento de Señal (Tiempo Real)</span>
+        <span id="signal-badge" class="stage-state">Esperando señal del ESP32...</span>
+      </div>
+
+      <section class="pipeline-grid">
+        <!-- Stage 1: MQTT IN -->
+        <article id="card-in" class="stage-card">
+          <div class="stage-header">
+            <span class="stage-badge">1 · Entrada MQTT</span>
+            <span id="state-in" class="stage-state">idle</span>
+          </div>
+          <h2 class="stage-title">ESP32 + DHT22</h2>
+          <span id="topic-in" class="topic-tag">fadena/riego/estado</span>
+
+          <div class="metrics-mini">
+            <div class="metric-box">
+              <span class="label">Temperatura</span>
+              <span id="val-temp" class="value">-- °C</span>
+            </div>
+            <div class="metric-box">
+              <span class="label">Humedad</span>
+              <span id="val-hum" class="value">-- %</span>
+            </div>
+            <div class="metric-box">
+              <span class="label">VPD (Estrés)</span>
+              <span id="val-vpd" class="value">-- kPa</span>
+            </div>
+            <div class="metric-box">
+              <span class="label">Relay ESP32</span>
+              <span id="val-relay" class="value">--</span>
+            </div>
+          </div>
+
+          <pre id="raw-in" class="code-box">Esperando mensaje MQTT...</pre>
+        </article>
+
+        <div id="arrow-1" class="flow-arrow">➜</div>
+
+        <!-- Stage 2: Sensor + Weather -->
+        <article id="card-proc" class="stage-card">
+          <div class="stage-header">
+            <span class="stage-badge purple">2 · Contexto</span>
+            <span id="state-proc" class="stage-state">idle</span>
+          </div>
+          <h2 class="stage-title">Sensor + Weather MCP</h2>
+          <span class="topic-tag">mcp_sensor_server + mcp_agent</span>
+
+          <div class="metrics-mini">
+            <div class="metric-box">
+              <span class="label">Δ Temp / Δ Hum</span>
+              <span id="val-delta" class="value">-- / --</span>
+            </div>
+            <div class="metric-box">
+              <span class="label">Estrés Hídrico</span>
+              <span id="val-stress" class="value">--</span>
+            </div>
+            <div class="metric-box">
+              <span class="label">Clima / Lluvia</span>
+              <span id="val-weather" class="value">--</span>
+            </div>
+            <div class="metric-box">
+              <span class="label">Escurrimiento / Riesgo</span>
+              <span id="val-runoff" class="value">--</span>
+            </div>
+            <div class="metric-box">
+              <span class="label">Humedad Suelo / ET0</span>
+              <span id="val-soil" class="value">--</span>
+            </div>
+          </div>
+
+          <pre id="raw-proc" class="code-box">Sin anomalías detectadas.</pre>
+        </article>
+
+        <div id="arrow-2" class="flow-arrow">➜</div>
+
+        <!-- Stage 3: Orchestrator AI -->
+        <article id="card-ai" class="stage-card">
+          <div class="stage-header">
+            <span class="stage-badge amber">3 · Razonamiento IA</span>
+            <span id="state-ai" class="stage-state">idle</span>
+          </div>
+          <h2 class="stage-title">Orchestrator Agent</h2>
+          <span id="ai-mode-tag" class="topic-tag">gemini-3.6-flash</span>
+
+          <div id="tool-chips" class="tool-chips">
+            <span class="tool-chip">En espera de señal</span>
+          </div>
+
+          <div id="ai-reasoning" class="reasoning-box">
+            Cuando llegue una lectura del ESP32, aquí verás las herramientas invocadas y la explicación del agente.
+          </div>
+        </article>
+
+        <div id="arrow-3" class="flow-arrow">➜</div>
+
+        <!-- Stage 4: MQTT OUT -->
+        <article id="card-out" class="stage-card">
+          <div class="stage-header">
+            <span class="stage-badge green">4 · Salida MQTT</span>
+            <span id="state-out" class="stage-state">idle</span>
+          </div>
+          <h2 class="stage-title">MQTT Agent → ESP32</h2>
+          <span id="topic-out" class="topic-tag">fadena/riego/cmd</span>
+
+          <div id="cmd-pill" class="cmd-pill">ESPERANDO</div>
+
+          <pre id="raw-out" class="code-box">Sin comandos enviados todavía.</pre>
+        </article>
+      </section>
+
+      <!-- Lower Dashboard: Controls + History + Live Trace + Chat -->
+      <section class="lower-grid">
+        <div style="display:flex; flex-direction:column; gap:18px;">
+          <!-- Simulator & Manual Control -->
+          <div class="panel">
+            <h2>⚡ Simulador de Señal y Control Manual</h2>
+            <div class="sim-inputs">
+              <div class="field">
+                <label for="sim-temp">Temperatura (°C)</label>
+                <input id="sim-temp" type="number" step="0.5" value="29.5" />
+              </div>
+              <div class="field">
+                <label for="sim-hum">Humedad (%)</label>
+                <input id="sim-hum" type="number" step="1" value="42" />
+              </div>
+              <div class="field">
+                <label>&nbsp;</label>
+                <button id="btn-sim" class="btn primary" type="button" style="width:100%;">
+                  Inyectar Señal al Pipeline
+                </button>
+              </div>
+            </div>
+
+            <div class="controls-row">
+              <button id="preset-dry" class="btn" type="button">Preset Calor/Seco (30°C, 38%)</button>
+              <button id="preset-wet" class="btn" type="button">Preset Fresco/Húmedo (20°C, 74%)</button>
+              <button id="btn-regar" class="btn green" type="button">Enviar "regar"</button>
+              <button id="btn-no-regar" class="btn" type="button">Enviar "no_regar"</button>
+              <button id="btn-reset" class="btn amber" type="button">Enviar "reset"</button>
+            </div>
+
+            <div class="chart-wrap">
+              <div class="chart-legend">
+                <span style="color:#fb7185;">● Temperatura (°C)</span>
+                <span style="color:#38bdf8;">● Humedad (%)</span>
+              </div>
+              <svg id="history-svg" viewBox="0 0 600 120" width="100%" height="120" preserveAspectRatio="none">
+                <text x="16" y="64" fill="#64748b" font-size="12">Esperando lecturas para graficar...</text>
+              </svg>
+            </div>
+          </div>
+
+          <!-- Microsoft Maps Location Picker -->
+          <div class="panel">
+            <div class="map-header">
+              <h2>🗺️ Ubicación del Sensor (Microsoft Azure Maps)</h2>
+              <span id="map-provider-badge" class="stage-state">Cargando mapa...</span>
+            </div>
+            <div id="sensor-map" class="map-box"></div>
+            <div class="sim-inputs">
+              <div class="field">
+                <label for="loc-name">Nombre / Zona</label>
+                <input id="loc-name" type="text" value="San Pedro, AR" />
+              </div>
+              <div class="field">
+                <label for="loc-lat">Latitud</label>
+                <input id="loc-lat" type="number" step="0.0001" value="-33.6795" />
+              </div>
+              <div class="field">
+                <label for="loc-lon">Longitud</label>
+                <input id="loc-lon" type="number" step="0.0001" value="-59.6669" />
+              </div>
+            </div>
+            <div class="controls-row">
+              <button id="btn-save-loc" class="btn primary" type="button">Guardar Ubicación</button>
+              <button id="loc-sp-ar" class="btn" type="button">San Pedro, AR</button>
+              <button id="loc-junin" class="btn" type="button">Junín, AR</button>
+              <button id="loc-sp-us" class="btn" type="button">San Pedro, CA</button>
+            </div>
+          </div>
+
+          <!-- Chat with Orchestrator -->
+          <div class="panel">
+            <h2>💬 Consultar al Orchestrator Agent (Gemini 3.6)</h2>
+            <form id="chat-form" class="chat-form">
+              <input id="chat-input" type="text" placeholder="Ej: ¿Cómo ves el estado actual del cultivo y por qué?" />
+              <button class="btn primary" type="submit">Preguntar</button>
+            </form>
+            <div id="chat-reply" class="chat-reply">Listo para responder sobre sensores, clima o decisiones de riego.</div>
+          </div>
+        </div>
+
+        <!-- Live Event Trace -->
+        <div class="panel">
+          <h2>📡 Traza en Vivo (MQTT In → Agentes → MQTT Out)</h2>
+          <div id="trace-list" class="trace-list">
+            <div class="trace-item system">
+              <div class="trace-meta"><span>SISTEMA</span><span>--:--:--</span></div>
+              <div>Conectando al stream del backend...</div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <script define:vars={{ apiBase }}>
+      const API_BASE =
+        apiBase ||
+        (window.location.port === '4321'
+          ? `${window.location.protocol}//${window.location.hostname}:8000`
+          : window.location.origin);
+
+      const el = (id) => document.getElementById(id);
+
+      const historyPoints = [];
+
+      function fmtTime(ts) {
+        if (!ts) return '--:--:--';
+        return new Date(ts * 1000).toLocaleTimeString();
+      }
+
+      function setCardState(cardId, stateId, state) {
+        const card = el(cardId);
+        const label = el(stateId);
+        if (!card || !label) return;
+        card.classList.remove('active', 'done');
+        if (state === 'running') card.classList.add('active');
+        if (state === 'completed') card.classList.add('done');
+        label.textContent = state;
+      }
+
+      function setArrow(arrowId, active) {
+        const node = el(arrowId);
+        if (!node) return;
+        node.classList.toggle('active', Boolean(active));
+      }
+
+      function addTrace(type, title, body, ts) {
+        const list = el('trace-list');
+        if (!list) return;
+        const item = document.createElement('div');
+        item.className = `trace-item ${type}`;
+        item.innerHTML = `
+          <div class="trace-meta">
+            <span>${title}</span>
+            <span>${fmtTime(ts || Date.now() / 1000)}</span>
+          </div>
+          <div>${body}</div>
+        `;
+        list.prepend(item);
+        while (list.children.length > 50) {
+          list.removeChild(list.lastChild);
+        }
+      }
+
+      function renderChart() {
+        const svg = el('history-svg');
+        if (!svg) return;
+        if (historyPoints.length < 2) {
+          svg.innerHTML = '<text x="16" y="64" fill="#64748b" font-size="12">Se necesitan al menos 2 lecturas para graficar...</text>';
+          return;
+        }
+        const w = 600;
+        const h = 120;
+        const pad = 10;
+        const pts = historyPoints.slice(-20);
+        const stepX = (w - pad * 2) / Math.max(1, pts.length - 1);
+
+        const toPath = (key, minV, maxV) =>
+          pts
+            .map((p, idx) => {
+              const val = Number(p[key] ?? 0);
+              const norm = Math.min(1, Math.max(0, (val - minV) / (maxV - minV)));
+              const x = pad + idx * stepX;
+              const y = h - pad - norm * (h - pad * 2);
+              return `${idx === 0 ? 'M' : 'L'}${x.toFixed(1)},${y.toFixed(1)}`;
+            })
+            .join(' ');
+
+        const tempPath = toPath('temperature', 0, 50);
+        const humPath = toPath('humidity', 0, 100);
+        svg.innerHTML = `
+          <path d="${humPath}" fill="none" stroke="#38bdf8" stroke-width="2.5" stroke-linecap="round" />
+          <path d="${tempPath}" fill="none" stroke="#fb7185" stroke-width="2.5" stroke-linecap="round" />
+        `;
+      }
+
+      function applyMqttIn(data) {
+        const p = data.payload || data;
+        el('signal-badge').textContent = `Señal ${data.signal_id || 'en vivo'} · ${fmtTime(p.last_update)}`;
+        el('topic-in').textContent = data.topic || 'fadena/riego/estado';
+        el('val-temp').textContent = p.temperature != null ? `${p.temperature} °C` : '-- °C';
+        el('val-hum').textContent = p.humidity != null ? `${p.humidity} %` : '-- %';
+        el('val-vpd').textContent = p.vpd_kpa != null ? `${p.vpd_kpa} kPa` : '-- kPa';
+        el('val-relay').textContent = p.irrigation_active ? 'ACTIVO' : 'APAGADO';
+        el('raw-in').textContent = JSON.stringify(p, null, 2);
+
+        setCardState('card-in', 'state-in', 'completed');
+        setArrow('arrow-1', true);
+        setCardState('card-proc', 'state-proc', 'running');
+        setArrow('arrow-2', false);
+        setArrow('arrow-3', false);
+
+        if (p.temperature != null && p.humidity != null) {
+          historyPoints.push(p);
+          renderChart();
+        }
+      }
+
+      function applyAgentStep(data) {
+        if (data.stage === 'sensor_analysis' && data.payload) {
+          const a = data.payload;
+          const dt = a.temp_delta != null ? `${a.temp_delta >= 0 ? '+' : ''}${a.temp_delta}°` : '--';
+          const dh = a.hum_delta != null ? `${a.hum_delta >= 0 ? '+' : ''}${a.hum_delta}%` : '--';
+          el('val-delta').textContent = `${dt} / ${dh}`;
+          el('val-stress').textContent = (a.stress_level || '--').toUpperCase();
+          el('raw-proc').textContent = a.anomaly ? `⚠️ ANOMALÍA: ${a.anomaly}` : `Sin anomalías (historial: ${a.history_count} lecturas)`;
+        }
+
+        if (data.stage === 'weather') {
+          setCardState('card-proc', 'state-proc', data.status);
+          if (data.payload) {
+            const w = data.payload;
+            el('val-weather').textContent = `${w.condition || '--'} (${w.rain_probability ?? 0}%)`;
+            el('val-runoff').textContent = `${w.estimated_runoff_mm ?? 0} mm · ${w.irrigation_runoff_risk_pct ?? 0}%`;
+            el('val-soil').textContent = `${w.soil_moisture_surface ?? '--'} m³/m³ · ${w.et0_next_6h_mm ?? '--'} mm`;
+            el('raw-proc').textContent = `Suelo raíz: ${w.soil_moisture_root ?? '--'} m³/m³ | Viento: ${w.wind_speed_kmh ?? '--'} km/h | Precip 6h: ${w.precip_next_6h_mm ?? 0} mm`;
+          }
+          if (data.status === 'completed') {
+            setArrow('arrow-2', true);
+            setCardState('card-ai', 'state-ai', 'running');
+          }
+        }
+
+        if (data.stage === 'tool_call' && data.payload) {
+          const chips = el('tool-chips');
+          if (chips.textContent.includes('En espera')) chips.innerHTML = '';
+          const chip = document.createElement('span');
+          chip.className = 'tool-chip';
+          chip.textContent = `${data.payload.tool}()`;
+          chips.appendChild(chip);
+        }
+
+        if (data.stage === 'orchestrator') {
+          setCardState('card-ai', 'state-ai', data.status);
+          if (data.status === 'running') {
+            el('tool-chips').innerHTML = '<span class="tool-chip">Procesando señal...</span>';
+            el('ai-reasoning').textContent = data.detail || 'Analizando...';
+          }
+          if (data.status === 'completed' && data.payload) {
+            const o = data.payload;
+            el('ai-mode-tag').textContent = `${o.model || 'gemini-3.6-flash'} · ${o.mode || 'ai'}`;
+            el('ai-reasoning').textContent = o.reasoning || o.detail || 'Decisión completada.';
+            if (Array.isArray(o.tool_calls) && o.tool_calls.length > 0) {
+              el('tool-chips').innerHTML = o.tool_calls
+                .map((tc) => `<span class="tool-chip">${tc.tool}()</span>`)
+                .join('');
+            }
+            setArrow('arrow-3', true);
+            setCardState('card-out', 'state-out', 'running');
+          }
+        }
+      }
+
+      function applyMqttOut(data) {
+        const cmd = data.command || 'no_regar';
+        const pill = el('cmd-pill');
+        pill.textContent = cmd.toUpperCase();
+        pill.className = `cmd-pill ${cmd}`;
+        el('topic-out').textContent = data.topic || 'fadena/riego/cmd';
+        el('raw-out').textContent = JSON.stringify(data, null, 2);
+        setCardState('card-out', 'state-out', 'completed');
+      }
+
+      function applySettings(settings) {
+        if (!settings) return;
+        const aiBtn = el('toggle-ai');
+        const autoBtn = el('toggle-auto');
+        aiBtn.classList.toggle('active', Boolean(settings.use_ai_reasoning));
+        aiBtn.textContent = `IA Gemini: ${settings.use_ai_reasoning ? 'ON' : 'OFF'}`;
+        autoBtn.classList.toggle('active', Boolean(settings.auto_execute));
+        autoBtn.textContent = `Auto-MQTT: ${settings.auto_execute ? 'ON' : 'OFF'}`;
+      }
+
+      let mapInstance = null;
+      let mapMarker = null;
+
+      function initMap(lat, lon, azureKey) {
+        if (typeof L === 'undefined') return;
+        if (!mapInstance) {
+          mapInstance = L.map('sensor-map').setView([lat, lon], 11);
+          if (azureKey) {
+            L.tileLayer(
+              `https://atlas.microsoft.com/map/tile?api-version=2024-04-01&tilesetId=microsoft.base.road&zoom={z}&x={x}&y={y}&subscription-key=${azureKey}`,
+              { attribution: '© Microsoft Azure Maps', maxZoom: 19 }
+            ).addTo(mapInstance);
+            el('map-provider-badge').textContent = 'Microsoft Azure Maps';
+          } else {
+            L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+              attribution: '© OpenStreetMap',
+              maxZoom: 19,
+            }).addTo(mapInstance);
+            el('map-provider-badge').textContent = 'Modo OSM (agrega AZURE_MAPS_KEY para Azure Maps)';
+          }
+          mapMarker = L.marker([lat, lon], { draggable: true }).addTo(mapInstance);
+
+          const updateFromCoords = async (newLat, newLon) => {
+            el('loc-lat').value = newLat.toFixed(4);
+            el('loc-lon').value = newLon.toFixed(4);
+            await postJson('/api/location', {
+              latitude: newLat,
+              longitude: newLon,
+              name: el('loc-name').value || `${newLat.toFixed(4)}, ${newLon.toFixed(4)}`,
+            });
+          };
+
+          mapInstance.on('click', (ev) => {
+            mapMarker.setLatLng(ev.latlng);
+            updateFromCoords(ev.latlng.lat, ev.latlng.lng);
+          });
+          mapMarker.on('dragend', () => {
+            const pos = mapMarker.getLatLng();
+            updateFromCoords(pos.lat, pos.lng);
+          });
+        } else {
+          mapInstance.setView([lat, lon], mapInstance.getZoom());
+          mapMarker.setLatLng([lat, lon]);
+        }
+      }
+
+      async function setPresetLocation(name, lat, lon) {
+        el('loc-name').value = name;
+        el('loc-lat').value = String(lat);
+        el('loc-lon').value = String(lon);
+        if (mapInstance && mapMarker) {
+          mapMarker.setLatLng([lat, lon]);
+          mapInstance.setView([lat, lon], 11);
+        }
+        await postJson('/api/location', { latitude: lat, longitude: lon, name });
+      }
+
+      function connectSSE() {
+        const sse = new EventSource(`${API_BASE}/api/stream`);
+        sse.onopen = () => {
+          el('sse-dot').className = 'dot ok';
+          el('sse-label').textContent = 'Stream: en vivo';
+        };
+        sse.onerror = () => {
+          el('sse-dot').className = 'dot warn';
+          el('sse-label').textContent = 'Stream: reconectando...';
+        };
+
+        sse.addEventListener('snapshot', (e) => {
+          const msg = JSON.parse(e.data);
+          const snap = msg.data;
+          el('mqtt-dot').className = snap.mqtt?.connected ? 'dot ok' : 'dot err';
+          el('mqtt-label').textContent = snap.mqtt?.connected
+            ? `EMQX TLS: conectado (${snap.mqtt.port})`
+            : 'EMQX TLS: desconectado';
+          el('gemini-label').textContent = `${snap.gemini?.model || 'gemini-3.6-flash'} · Key #${snap.gemini?.active_key_index || 1}/${snap.gemini?.key_count || 1}`;
+          applySettings(snap.settings);
+          if (snap.location) {
+            el('loc-name').value = snap.location.name || 'San Pedro, AR';
+            el('loc-lat').value = String(snap.location.latitude ?? -33.6795);
+            el('loc-lon').value = String(snap.location.longitude ?? -59.6669);
+            initMap(snap.location.latitude, snap.location.longitude, snap.azure_maps_key);
+          }
+
+          if (Array.isArray(snap.history)) {
+            historyPoints.length = 0;
+            snap.history.forEach((h) => historyPoints.push(h));
+            renderChart();
+          }
+
+          if (snap.last_pipeline?.mqtt_in) {
+            applyMqttIn({ payload: snap.last_pipeline.mqtt_in, signal_id: snap.last_pipeline.signal_id });
+          }
+          if (snap.last_pipeline?.orchestrator) {
+            applyAgentStep({ stage: 'orchestrator', status: 'completed', payload: snap.last_pipeline.orchestrator });
+          }
+          if (snap.last_pipeline?.mqtt_out) {
+            applyMqttOut(snap.last_pipeline.mqtt_out);
+          }
+
+          el('trace-list').innerHTML = '';
+          (snap.recent_events || []).forEach((evt) => {
+            if (evt.type === 'mqtt_in') {
+              addTrace('mqtt_in', 'MQTT IN', `${evt.data.topic} → T:${evt.data.payload?.temperature}°C H:${evt.data.payload?.humidity}%`, evt.timestamp);
+            } else if (evt.type === 'agent_step') {
+              addTrace('agent_step', evt.data.agent, evt.data.detail, evt.timestamp);
+            } else if (evt.type === 'mqtt_out') {
+              addTrace('mqtt_out', 'MQTT OUT', `${evt.data.topic} ← <b>${evt.data.command}</b>`, evt.timestamp);
+            } else if (evt.type === 'system') {
+              addTrace('system', 'SISTEMA', evt.data.message, evt.timestamp);
+            }
+          });
+        });
+
+        sse.addEventListener('mqtt_in', (e) => {
+          const evt = JSON.parse(e.data);
+          applyMqttIn(evt.data);
+          addTrace('mqtt_in', 'MQTT IN', `${evt.data.topic} → T:${evt.data.payload?.temperature}°C H:${evt.data.payload?.humidity}%`, evt.timestamp);
+        });
+
+        sse.addEventListener('agent_step', (e) => {
+          const evt = JSON.parse(e.data);
+          applyAgentStep(evt.data);
+          addTrace('agent_step', evt.data.agent, evt.data.detail, evt.timestamp);
+        });
+
+        sse.addEventListener('mqtt_out', (e) => {
+          const evt = JSON.parse(e.data);
+          applyMqttOut(evt.data);
+          addTrace('mqtt_out', 'MQTT OUT', `${evt.data.topic} ← <b>${evt.data.command}</b> (${evt.data.sent ? 'enviado' : 'solo sugerido'})`, evt.timestamp);
+        });
+
+        sse.addEventListener('system', (e) => {
+          const evt = JSON.parse(e.data);
+          addTrace('system', 'SISTEMA', evt.data.message, evt.timestamp);
+          if (evt.data.settings) applySettings(evt.data.settings);
+        });
+      }
+
+      async function postJson(path, body) {
+        const res = await fetch(`${API_BASE}${path}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+        return res.json();
+      }
+
+      el('btn-sim').addEventListener('click', () => {
+        const temperature = parseFloat(el('sim-temp').value);
+        const humidity = parseFloat(el('sim-hum').value);
+        postJson('/api/simulate', { temperature, humidity });
+      });
+
+      el('preset-dry').addEventListener('click', () => {
+        el('sim-temp').value = '30';
+        el('sim-hum').value = '38';
+        postJson('/api/simulate', { temperature: 30, humidity: 38 });
+      });
+
+      el('preset-wet').addEventListener('click', () => {
+        el('sim-temp').value = '20';
+        el('sim-hum').value = '74';
+        postJson('/api/simulate', { temperature: 20, humidity: 74 });
+      });
+
+      el('btn-regar').addEventListener('click', () => postJson('/api/command', { command: 'regar' }));
+      el('btn-no-regar').addEventListener('click', () => postJson('/api/command', { command: 'no_regar' }));
+      el('btn-reset').addEventListener('click', () => postJson('/api/command', { command: 'reset' }));
+
+      el('toggle-ai').addEventListener('click', async () => {
+        const isActive = el('toggle-ai').classList.contains('active');
+        const res = await postJson('/api/settings', { use_ai_reasoning: !isActive });
+        applySettings(res.settings);
+      });
+
+      el('toggle-auto').addEventListener('click', async () => {
+        const isActive = el('toggle-auto').classList.contains('active');
+        const res = await postJson('/api/settings', { auto_execute: !isActive });
+        applySettings(res.settings);
+      });
+
+      el('btn-save-loc').addEventListener('click', () => {
+        const name = el('loc-name').value;
+        const lat = parseFloat(el('loc-lat').value);
+        const lon = parseFloat(el('loc-lon').value);
+        setPresetLocation(name, lat, lon);
+      });
+      el('loc-sp-ar').addEventListener('click', () => setPresetLocation('San Pedro, AR', -33.6795, -59.6669));
+      el('loc-junin').addEventListener('click', () => setPresetLocation('Junín, AR', -34.5838, -60.9433));
+      el('loc-sp-us').addEventListener('click', () => setPresetLocation('San Pedro, CA', 33.736, -118.2938));
+
+      el('chat-form').addEventListener('submit', async (ev) => {
+        ev.preventDefault();
+        const input = el('chat-input');
+        const text = input.value.trim();
+        if (!text) return;
+        input.value = '';
+        el('chat-reply').textContent = 'Consultando al Orchestrator Agent...';
+        try {
+          const res = await postJson('/api/chat', { message: text });
+          el('chat-reply').textContent = res.reasoning || 'Sin respuesta.';
+        } catch (err) {
+          el('chat-reply').textContent = `Error: ${err}`;
+        }
+      });
+
+      connectSSE();
+    </script>
+  </body>
+</html>
