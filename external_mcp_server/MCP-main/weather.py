@@ -169,6 +169,7 @@ async def get_agronomic_weather(latitude: float, longitude: float) -> str:
 
     payload = {
         "error": False,
+        "search_query": f"GET {OPEN_METEO_BASE}?latitude={latitude}&longitude={longitude}&forecast_days=1",
         "latitude": data.get("latitude", latitude),
         "longitude": data.get("longitude", longitude),
         "elevation_m": data.get("elevation"),

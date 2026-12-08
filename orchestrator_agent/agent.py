@@ -9,7 +9,6 @@ This agent evaluates sensor data and decides whether to irrigate based on:
 import os
 from dotenv import load_dotenv
 from google.adk.agents import Agent
-from langsmith import traceable
 from gemini_config import get_gemini_model
 
 # Import tools from other agents
@@ -25,7 +24,6 @@ HUMIDITY_THRESHOLD = 50.0  # Below this percentage, irrigation may be needed
 TEMPERATURE_THRESHOLD = 25.0  # Above this temperature, irrigation may be needed
 
 
-@traceable(name="evaluate_irrigation_need", run_type="tool")
 def evaluate_irrigation_need() -> dict:
     """
     Evaluate whether irrigation is needed based on current sensor readings.
@@ -135,7 +133,6 @@ def evaluate_irrigation_need() -> dict:
     }
 
 
-@traceable(name="execute_irrigation_decision", run_type="chain")
 def execute_irrigation_decision() -> dict:
     """
     Evaluate sensor data and automatically send the appropriate irrigation command.

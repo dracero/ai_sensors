@@ -13,7 +13,6 @@ import time
 from collections import deque
 from typing import Callable, Optional
 from dotenv import load_dotenv
-from langsmith import traceable
 import paho.mqtt.client as mqtt
 
 # Load environment variables
@@ -176,7 +175,6 @@ def stop_mqtt_listener():
 # MCP Tool Functions - These are exposed as tools for ADK agents
 # ============================================================================
 
-@traceable(name="get_sensor_data", run_type="tool")
 def get_sensor_data() -> dict:
     """
     Get the current temperature and humidity readings from the ESP32 sensor.

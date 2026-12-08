@@ -41,6 +41,9 @@ const apiBase = import.meta.env.PUBLIC_API_URL || '';
           <span class="pill">
             <span id="gemini-label">Gemini 3.6 · Key #1</span>
           </span>
+          <span class="pill">
+            <span id="tokens-label">Tokens: 0 in / 0 out (0)</span>
+          </span>
           <button id="toggle-ai" class="toggle-btn active" type="button">IA Gemini: ON</button>
           <button id="toggle-auto" class="toggle-btn active" type="button">Auto-MQTT: ON</button>
         </div>
@@ -374,7 +377,7 @@ const apiBase = import.meta.env.PUBLIC_API_URL || '';
             el('val-weather').textContent = `${w.condition || '--'} (${w.rain_probability ?? 0}%)`;
             el('val-runoff').textContent = `${w.estimated_runoff_mm ?? 0} mm · ${w.irrigation_runoff_risk_pct ?? 0}%`;
             el('val-soil').textContent = `${w.soil_moisture_surface ?? '--'} m³/m³ · ${w.et0_next_6h_mm ?? '--'} mm`;
-            el('raw-proc').textContent = `Suelo raíz: ${w.soil_moisture_root ?? '--'} m³/m³ | Viento: ${w.wind_speed_kmh ?? '--'} km/h | Precip 6h: ${w.precip_next_6h_mm ?? 0} mm`;
+            el('raw-proc').textContent = `Suelo raíz: ${w.soil_moisture_root ?? '--'} m³/m³ | Viento: ${w.wind_speed_kmh ?? '--'} km/h | Precip 6h: ${w.precip_next_6h_mm ?? 0} mm\nConsulta: ${w.search_query || '--'}`;
           }
           if (data.status === 'completed') {
             setArrow('arrow-2', true);
@@ -399,7 +402,8 @@ const apiBase = import.meta.env.PUBLIC_API_URL || '';
           }
           if (data.status === 'completed' && data.payload) {
             const o = data.payload;
-            el('ai-mode-tag').textContent = `${o.model || 'gemini-3.6-flash'} · ${o.mode || 'ai'}`;
+            const tok = o.tokens ? ` · ${o.tokens.total_tokens || 0} tok` : '';
+            el('ai-mode-tag').textContent = `${o.model || 'gemini-3.6-flash'} · ${o.mode || 'ai'}${tok}`;
             el('ai-reasoning').textContent = o.reasoning || o.detail || 'Decisión completada.';
             if (Array.isArray(o.tool_calls) && o.tool_calls.length > 0) {
               el('tool-chips').innerHTML = o.tool_calls
@@ -420,6 +424,10 @@ const apiBase = import.meta.env.PUBLIC_API_URL || '';
         el('topic-out').textContent = data.topic || 'fadena/riego/cmd';
         el('raw-out').textContent = JSON.stringify(data, null, 2);
         setCardState('card-out', 'state-out', 'completed');
+        if (data.token_stats) {
+          const ts = data.token_stats;
+          el('tokens-label').textContent = `Tokens: ${ts.input_tokens || 0} in / ${ts.output_tokens || 0} out (${ts.total_tokens || 0})`;
+        }
       }
 
       function applySettings(settings) {
@@ -520,6 +528,10 @@ const apiBase = import.meta.env.PUBLIC_API_URL || '';
             ? `EMQX TLS: conectado (${snap.mqtt.port})`
             : 'EMQX TLS: desconectado';
           el('gemini-label').textContent = `${snap.gemini?.model || 'gemini-3.6-flash'} · Key #${snap.gemini?.active_key_index || 1}/${snap.gemini?.key_count || 1}`;
+          if (snap.gemini?.token_stats) {
+            const ts = snap.gemini.token_stats;
+            el('tokens-label').textContent = `Tokens: ${ts.input_tokens || 0} in / ${ts.output_tokens || 0} out (${ts.total_tokens || 0})`;
+          }
           applySettings(snap.settings);
           if (snap.location) {
             el('loc-name').value = snap.location.name || 'San Pedro, AR';

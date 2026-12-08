@@ -21,7 +21,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from langsmith import traceable
+from langsmith import trace, traceable
 from pydantic import BaseModel
 
 load_dotenv()
@@ -121,7 +121,17 @@ _last_pipeline: dict[str, Any] = {
     "weather": None,
     "orchestrator": None,
     "mqtt_out": None,
+    "trajectory": [],
 }
+
+_token_stats: dict[str, int] = {
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "total_tokens": 0,
+    "calls": 0,
+}
+
+_last_search_queries: list[dict[str, Any]] = []
 
 _session_service = InMemorySessionService()
 _runner = Runner(
@@ -192,113 +202,170 @@ def _analyze_reading(entry: dict[str, Any], history: list[dict[str, Any]]) -> di
     }
 
 
-@traceable(name="orchestrator_gemini", run_type="llm")
-async def _run_orchestrator_prompt(prompt: str, signal_id: str) -> dict[str, Any]:
+async def _run_orchestrator_prompt(
+    prompt: str,
+    signal_id: str,
+    parent_run: Any = None,
+) -> dict[str, Any]:
     """Run the Gemini 3.6 Orchestrator Agent and emit tool-call trace steps."""
-    session = await _session_service.create_session(
-        app_name="irrigation_web",
-        user_id="web_pipeline",
-    )
-    max_attempts = max(1, get_key_count())
-    tool_calls: list[dict[str, Any]] = []
-    final_text = ""
-
-    for attempt in range(max_attempts):
-        tool_calls.clear()
+    with trace(
+        "3_orchestrator_agent",
+        run_type="llm",
+        inputs={"prompt": prompt, "signal_id": signal_id, "model": get_gemini_model()},
+        parent=parent_run,
+    ) as llm_run:
+        session = await _session_service.create_session(
+            app_name="irrigation_web",
+            user_id="web_pipeline",
+        )
+        max_attempts = max(1, get_key_count())
+        tool_calls: list[dict[str, Any]] = []
         final_text = ""
-        try:
-            async for event in _runner.run_async(
-                session_id=session.id,
-                user_id="web_pipeline",
-                new_message=AdkMessage(role="user", text=prompt),
-            ):
-                content = getattr(event, "content", None)
-                parts = getattr(content, "parts", None) if content else None
-                if not parts:
-                    continue
-                for part in parts:
-                    fn_call = getattr(part, "function_call", None)
-                    if fn_call:
-                        call_info = {
-                            "tool": getattr(fn_call, "name", "unknown"),
-                            "args": dict(getattr(fn_call, "args", {}) or {}),
-                        }
-                        tool_calls.append(call_info)
-                        await _emit(
-                            "agent_step",
-                            {
-                                "signal_id": signal_id,
-                                "agent": "orchestrator_agent",
-                                "stage": "tool_call",
-                                "status": "running",
-                                "detail": f"Llamando a {call_info['tool']}()",
-                                "payload": call_info,
-                            },
-                        )
-                    fn_resp = getattr(part, "function_response", None)
-                    if fn_resp:
-                        resp_info = {
-                            "tool": getattr(fn_resp, "name", "unknown"),
-                            "response": getattr(fn_resp, "response", None),
-                        }
-                        await _emit(
-                            "agent_step",
-                            {
-                                "signal_id": signal_id,
-                                "agent": "orchestrator_agent",
-                                "stage": "tool_result",
-                                "status": "completed",
-                                "detail": f"Respuesta de {resp_info['tool']}()",
-                                "payload": resp_info,
-                            },
-                        )
-                    text = getattr(part, "text", None)
-                    if text:
-                        final_text += text
-            return {
-                "mode": "gemini_ai",
-                "model": get_gemini_model(),
-                "key_index": get_current_key_index() + 1,
-                "tool_calls": tool_calls,
-                "reasoning": final_text.strip(),
-            }
-        except Exception as exc:
-            if is_quota_error(exc) and attempt < max_attempts - 1:
-                new_idx = rotate_api_key([orchestrator_agent, mqtt_agent, mcp_agent])
-                await _emit(
-                    "system",
-                    {
-                        "signal_id": signal_id,
-                        "level": "warn",
-                        "message": f"API key agotada; rotando a clave #{new_idx}/{max_attempts}",
-                        "gemini": {
-                            "model": get_gemini_model(),
-                            "key_count": max_attempts,
-                            "active_key_index": new_idx,
-                        },
+        input_tokens = 0
+        output_tokens = 0
+        total_tokens = 0
+
+        for attempt in range(max_attempts):
+            tool_calls.clear()
+            final_text = ""
+            input_tokens = 0
+            output_tokens = 0
+            total_tokens = 0
+            try:
+                async for event in _runner.run_async(
+                    session_id=session.id,
+                    user_id="web_pipeline",
+                    new_message=AdkMessage(role="user", text=prompt),
+                ):
+                    usage = getattr(event, "usage_metadata", None)
+                    if usage:
+                        in_tok = int(getattr(usage, "prompt_token_count", 0) or 0)
+                        out_tok = int(getattr(usage, "candidates_token_count", 0) or 0)
+                        tot_tok = int(getattr(usage, "total_token_count", 0) or (in_tok + out_tok))
+                        input_tokens += in_tok
+                        output_tokens += out_tok
+                        total_tokens += tot_tok
+                    content = getattr(event, "content", None)
+                    parts = getattr(content, "parts", None) if content else None
+                    if not parts:
+                        continue
+                    for part in parts:
+                        fn_call = getattr(part, "function_call", None)
+                        if fn_call:
+                            call_info = {
+                                "tool": getattr(fn_call, "name", "unknown"),
+                                "args": dict(getattr(fn_call, "args", {}) or {}),
+                            }
+                            tool_calls.append(call_info)
+                            await _emit(
+                                "agent_step",
+                                {
+                                    "signal_id": signal_id,
+                                    "agent": "orchestrator_agent",
+                                    "stage": "tool_call",
+                                    "status": "running",
+                                    "detail": f"Llamando a {call_info['tool']}()",
+                                    "payload": call_info,
+                                },
+                            )
+                        fn_resp = getattr(part, "function_response", None)
+                        if fn_resp:
+                            resp_info = {
+                                "tool": getattr(fn_resp, "name", "unknown"),
+                                "response": getattr(fn_resp, "response", None),
+                            }
+                            await _emit(
+                                "agent_step",
+                                {
+                                    "signal_id": signal_id,
+                                    "agent": "orchestrator_agent",
+                                    "stage": "tool_result",
+                                    "status": "completed",
+                                    "detail": f"Respuesta de {resp_info['tool']}()",
+                                    "payload": resp_info,
+                                },
+                            )
+                        text = getattr(part, "text", None)
+                        if text:
+                            final_text += text
+
+                _token_stats["input_tokens"] += input_tokens
+                _token_stats["output_tokens"] += output_tokens
+                _token_stats["total_tokens"] += total_tokens
+                _token_stats["calls"] += 1
+
+                res = {
+                    "mode": "gemini_ai",
+                    "model": get_gemini_model(),
+                    "key_index": get_current_key_index() + 1,
+                    "tool_calls": tool_calls,
+                    "reasoning": final_text.strip(),
+                    "tokens": {
+                        "input_tokens": input_tokens,
+                        "output_tokens": output_tokens,
+                        "total_tokens": total_tokens,
+                    },
+                    "token_stats": _token_stats.copy(),
+                }
+                llm_run.set(
+                    outputs=res,
+                    usage_metadata={
+                        "input_tokens": input_tokens,
+                        "output_tokens": output_tokens,
+                        "total_tokens": total_tokens,
+                    },
+                    metadata={
+                        "ls_provider": "google_genai",
+                        "ls_model_name": get_gemini_model(),
+                        "key_index": get_current_key_index() + 1,
                     },
                 )
-                continue
-            raise
+                return res
+            except Exception as exc:
+                if is_quota_error(exc) and attempt < max_attempts - 1:
+                    new_idx = rotate_api_key([orchestrator_agent, mqtt_agent, mcp_agent])
+                    await _emit(
+                        "system",
+                        {
+                            "signal_id": signal_id,
+                            "level": "warn",
+                            "message": f"API key agotada; rotando a clave #{new_idx}/{max_attempts}",
+                            "gemini": {
+                                "model": get_gemini_model(),
+                                "key_count": max_attempts,
+                                "active_key_index": new_idx,
+                            },
+                        },
+                    )
+                    continue
+                llm_run.set(outputs={"error": str(exc)})
+                raise
 
-    return {
-        "mode": "gemini_ai",
-        "model": get_gemini_model(),
-        "key_index": get_current_key_index() + 1,
-        "tool_calls": tool_calls,
-        "reasoning": final_text.strip(),
-    }
+        res = {
+            "mode": "gemini_ai",
+            "model": get_gemini_model(),
+            "key_index": get_current_key_index() + 1,
+            "tool_calls": tool_calls,
+            "reasoning": final_text.strip(),
+            "tokens": {
+                "input_tokens": input_tokens,
+                "output_tokens": output_tokens,
+                "total_tokens": total_tokens,
+            },
+            "token_stats": _token_stats.copy(),
+        }
+        llm_run.set(outputs=res)
+        return res
 
 
-@traceable(name="esp32_signal_pipeline", run_type="chain")
 async def _process_signal_pipeline(entry: dict[str, Any]) -> None:
-    """Emit MQTT input immediately on arrival, then run the multi-agent pipeline."""
+    """Emit MQTT input immediately on arrival, then run the multi-agent pipeline in one unified trace."""
     global _signal_counter, _last_pipeline
 
     _signal_counter += 1
     signal_id = f"sig-{_signal_counter}"
 
-    # 1. Emit MQTT Input & Sensor Analysis IMMEDIATELY (do not wait behind _pipeline_lock)
+    # 1. Emit MQTT Input & Sensor Analysis IMMEDIATELY to SSE UI
     await _emit(
         "mqtt_in",
         {
@@ -327,186 +394,273 @@ async def _process_signal_pipeline(entry: dict[str, Any]) -> None:
     )
 
     async with _pipeline_lock:
-        _last_pipeline = {
-            "signal_id": signal_id,
-            "stage": "sensor_analysis",
-            "mqtt_in": entry,
-            "sensor_analysis": analysis,
-            "weather": None,
-            "orchestrator": None,
-            "mqtt_out": None,
-        }
-
-        # 3. Weather MCP / Agronomic & Runoff check
-        _last_pipeline["stage"] = "weather"
-        loc_name = _location["name"]
-        await _emit(
-            "agent_step",
-            {
+        with trace(
+            "esp32_signal_pipeline",
+            run_type="chain",
+            inputs={
                 "signal_id": signal_id,
+                "sensor": entry,
+                "location": _location.copy(),
+            },
+        ) as root_run:
+            with trace(
+                "1_mcp_sensor_server",
+                run_type="tool",
+                inputs={"topic": entry.get("topic", sensor_server.MQTT_TOPIC_SENSOR), "raw": entry},
+                parent=root_run,
+            ) as s1_run:
+                s1_run.set(outputs=analysis)
+
+            trajectory: list[dict[str, Any]] = [
+                {
+                    "step": 1,
+                    "agent": "mcp_sensor_server",
+                    "role": "Ingesta MQTT + VPD + Anomalías",
+                    "query": f"MQTT SUB {sensor_server.MQTT_TOPIC_SENSOR}",
+                    "status": "completed",
+                    "tokens": 0,
+                }
+            ]
+            _last_pipeline = {
+                "signal_id": signal_id,
+                "stage": "sensor_analysis",
+                "mqtt_in": entry,
+                "sensor_analysis": analysis,
+                "weather": None,
+                "orchestrator": None,
+                "mqtt_out": None,
+                "trajectory": trajectory,
+            }
+
+            # 2. Weather MCP / Agronomic & Runoff check
+            _last_pipeline["stage"] = "weather"
+            loc_name = _location["name"]
+            await _emit(
+                "agent_step",
+                {
+                    "signal_id": signal_id,
+                    "agent": "mcp_agent",
+                    "stage": "weather",
+                    "status": "running",
+                    "detail": f"Consultando MCP Clima/Escurrimiento para {loc_name} ({_location['latitude']:.4f}, {_location['longitude']:.4f})...",
+                    "payload": None,
+                },
+            )
+            with trace(
+                "2_mcp_agent_weather",
+                run_type="tool",
+                inputs={"location": loc_name, "latitude": _location["latitude"], "longitude": _location["longitude"]},
+                parent=root_run,
+            ) as s2_run:
+                forecast = await get_agronomic_weather_mcp(
+                    latitude=_location["latitude"],
+                    longitude=_location["longitude"],
+                    location_name=loc_name,
+                )
+                s2_run.set(outputs=forecast)
+
+            _last_pipeline["weather"] = forecast
+            weather_query = forecast.get("search_query") or f"Open-Meteo ({_location['latitude']}, {_location['longitude']})"
+            _last_search_queries.append({
+                "timestamp": time.time(),
                 "agent": "mcp_agent",
-                "stage": "weather",
-                "status": "running",
-                "detail": f"Consultando MCP Clima/Escurrimiento para {loc_name} ({_location['latitude']:.4f}, {_location['longitude']:.4f})...",
-                "payload": None,
-            },
-        )
-        forecast = await get_agronomic_weather_mcp(
-            latitude=_location["latitude"],
-            longitude=_location["longitude"],
-            location_name=loc_name,
-        )
-        _last_pipeline["weather"] = forecast
-        await _emit(
-            "agent_step",
-            {
-                "signal_id": signal_id,
+                "tool": "get_agronomic_weather",
+                "query": weather_query,
+            })
+            if len(_last_search_queries) > 30:
+                del _last_search_queries[:-30]
+            trajectory.append({
+                "step": 2,
                 "agent": "mcp_agent",
-                "stage": "weather",
-                "status": "completed",
-                "detail": (
-                    f"{forecast.get('condition', 'N/A')} | Lluvia: {forecast.get('rain_probability', 0)}% | "
-                    f"Escurrimiento est.: {forecast.get('estimated_runoff_mm', 0)} mm "
-                    f"(riesgo {forecast.get('irrigation_runoff_risk_pct', 0)}%)"
-                ),
-                "payload": forecast,
-            },
-        )
-
-        # 4. Orchestrator Agent decision (Sensor + Runoff + Soil Moisture + Weather)
-        _last_pipeline["stage"] = "orchestrator"
-        await _emit(
-            "agent_step",
-            {
-                "signal_id": signal_id,
-                "agent": "orchestrator_agent",
-                "stage": "orchestrator",
-                "status": "running",
-                "detail": (
-                    f"Analizando señal, escurrimiento y suelo con {get_gemini_model()}..."
-                    if _settings["use_ai_reasoning"]
-                    else "Evaluando reglas agronómicas y escurrimiento..."
-                ),
-                "payload": None,
-            },
-        )
-
-        evaluation = await asyncio.to_thread(evaluate_irrigation_need)
-        runoff_risk = float(forecast.get("irrigation_runoff_risk_pct") or 0.0)
-        surface_sm = float(forecast.get("soil_moisture_surface") or 0.0)
-        rain_soon = bool(forecast.get("is_raining_soon", False))
-
-        # Agronomic + runoff guardrails on top of sensor thresholds
-        recommended_cmd = "regar" if evaluation.get("needs_irrigation") else "no_regar"
-        agronomic_reason = evaluation.get("reason", "")
-        if analysis.get("anomaly"):
-            recommended_cmd = "no_regar"
-            agronomic_reason = f"Anomalía de sensor: {analysis['anomaly']}"
-        elif rain_soon:
-            recommended_cmd = "no_regar"
-            agronomic_reason = (
-                f"Pronóstico de lluvia ({forecast.get('rain_probability', 0)}%, "
-                f"{forecast.get('precip_next_6h_mm', 0)} mm en 6h) — se suspende riego."
-            )
-        elif runoff_risk >= 65.0 or surface_sm >= 0.38:
-            recommended_cmd = "no_regar"
-            agronomic_reason = (
-                f"Alto riesgo de escurrimiento ({runoff_risk}%) o suelo superficial saturado "
-                f"({surface_sm} m³/m³) — regar generaría pérdida por escorrentía."
+                "role": "Consulta Clima, Suelo y Escurrimiento (MCP)",
+                "query": weather_query,
+                "status": "completed" if not forecast.get("error") else "error",
+                "tokens": 0,
+            })
+            await _emit(
+                "agent_step",
+                {
+                    "signal_id": signal_id,
+                    "agent": "mcp_agent",
+                    "stage": "weather",
+                    "status": "completed",
+                    "detail": (
+                        f"{forecast.get('condition', 'N/A')} | Lluvia: {forecast.get('rain_probability', 0)}% | "
+                        f"Escurrimiento est.: {forecast.get('estimated_runoff_mm', 0)} mm "
+                        f"(riesgo {forecast.get('irrigation_runoff_risk_pct', 0)}%)"
+                    ),
+                    "payload": forecast,
+                },
             )
 
-        orchestrator_result: dict[str, Any] = {
-            "mode": "agronomic_heuristic",
-            "model": get_gemini_model(),
-            "recommended_command": recommended_cmd,
-            "evaluation": evaluation,
-            "reasoning": agronomic_reason,
-            "tool_calls": [],
-        }
-
-        if _settings["use_ai_reasoning"] and not analysis.get("anomaly"):
-            prompt = (
-                "Llegó una nueva señal del ESP32. Evalúa si corresponde 'regar' o 'no_regar' considerando "
-                "los datos del sensor, el pronóstico de lluvia y los datos de escurrimiento/suelo obtenidos por el MCP. "
-                "Responde en español en máximo 3 líneas e incluye al final 'DECISION: regar' o 'DECISION: no_regar'.\n"
-                f"- Ubicación: {loc_name} ({_location['latitude']:.4f}, {_location['longitude']:.4f})\n"
-                f"- Sensor ESP32: Temp={entry.get('temperature')}°C (delta {analysis.get('temp_delta')}), "
-                f"Hum={entry.get('humidity')}% (delta {analysis.get('hum_delta')}), VPD={analysis.get('vpd_kpa')} kPa\n"
-                f"- Clima MCP: {forecast.get('condition')}, prob. lluvia={forecast.get('rain_probability')}%, "
-                f"precipitación 6h={forecast.get('precip_next_6h_mm')} mm, viento={forecast.get('wind_speed_kmh')} km/h\n"
-                f"- Hidrología/Suelo MCP: escurrimiento est.={forecast.get('estimated_runoff_mm')} mm, "
-                f"riesgo escurrimiento={runoff_risk}%, humedad suelo sup.={surface_sm} m³/m³, "
-                f"raíz={forecast.get('soil_moisture_root')} m³/m³, ET0 6h={forecast.get('et0_next_6h_mm')} mm\n"
-                f"- Evaluación base: {recommended_cmd} ({agronomic_reason})"
+            # 3. Orchestrator Agent decision
+            _last_pipeline["stage"] = "orchestrator"
+            await _emit(
+                "agent_step",
+                {
+                    "signal_id": signal_id,
+                    "agent": "orchestrator_agent",
+                    "stage": "orchestrator",
+                    "status": "running",
+                    "detail": (
+                        f"Analizando señal, escurrimiento y suelo con {get_gemini_model()}..."
+                        if _settings["use_ai_reasoning"]
+                        else "Evaluando reglas agronómicas y escurrimiento..."
+                    ),
+                    "payload": None,
+                },
             )
-            try:
-                ai_res = await asyncio.wait_for(_run_orchestrator_prompt(prompt, signal_id), timeout=35.0)
-                orchestrator_result.update(ai_res)
-                txt_upper = (ai_res.get("reasoning") or "").upper()
-                if "DECISION: NO_REGAR" in txt_upper:
-                    recommended_cmd = "no_regar"
-                elif "DECISION: REGAR" in txt_upper and not rain_soon and runoff_risk < 65.0:
-                    recommended_cmd = "regar"
-                orchestrator_result["recommended_command"] = recommended_cmd
-                # Rotate key round-robin after each AI call to distribute quota across all keys
-                new_idx = rotate_api_key([orchestrator_agent, mqtt_agent, mcp_agent])
-                if new_idx is not None:
-                    await _emit(
-                        "system",
-                        {
-                            "signal_id": signal_id,
-                            "level": "info",
-                            "message": f"Rotación preventiva de Gemini key -> #{new_idx}/{get_key_count()}",
-                            "gemini": {
-                                "model": get_gemini_model(),
-                                "key_count": get_key_count(),
-                                "active_key_index": new_idx,
-                            },
-                        },
+
+            evaluation = await asyncio.to_thread(evaluate_irrigation_need)
+            runoff_risk = float(forecast.get("irrigation_runoff_risk_pct") or 0.0)
+            surface_sm = float(forecast.get("soil_moisture_surface") or 0.0)
+            rain_soon = bool(forecast.get("is_raining_soon", False))
+
+            recommended_cmd = "regar" if evaluation.get("needs_irrigation") else "no_regar"
+            agronomic_reason = evaluation.get("reason", "")
+            if analysis.get("anomaly"):
+                recommended_cmd = "no_regar"
+                agronomic_reason = f"Anomalía de sensor: {analysis['anomaly']}"
+            elif rain_soon:
+                recommended_cmd = "no_regar"
+                agronomic_reason = (
+                    f"Pronóstico de lluvia ({forecast.get('rain_probability', 0)}%, "
+                    f"{forecast.get('precip_next_6h_mm', 0)} mm en 6h) — se suspende riego."
+                )
+            elif runoff_risk >= 65.0 or surface_sm >= 0.38:
+                recommended_cmd = "no_regar"
+                agronomic_reason = (
+                    f"Alto riesgo de escurrimiento ({runoff_risk}%) o suelo superficial saturado "
+                    f"({surface_sm} m³/m³) — regar generaría pérdida por escorrentía."
+                )
+
+            orchestrator_result: dict[str, Any] = {
+                "mode": "agronomic_heuristic",
+                "model": get_gemini_model(),
+                "recommended_command": recommended_cmd,
+                "evaluation": evaluation,
+                "reasoning": agronomic_reason,
+                "tool_calls": [],
+            }
+
+            if _settings["use_ai_reasoning"] and not analysis.get("anomaly"):
+                prompt = (
+                    "Llegó una nueva señal del ESP32. Evalúa si corresponde 'regar' o 'no_regar' considerando "
+                    "los datos del sensor, el pronóstico de lluvia y los datos de escurrimiento/suelo obtenidos por el MCP. "
+                    "Responde en español en máximo 3 líneas e incluye al final 'DECISION: regar' o 'DECISION: no_regar'.\n"
+                    f"- Ubicación: {loc_name} ({_location['latitude']:.4f}, {_location['longitude']:.4f})\n"
+                    f"- Sensor ESP32: Temp={entry.get('temperature')}°C (delta {analysis.get('temp_delta')}), "
+                    f"Hum={entry.get('humidity')}% (delta {analysis.get('hum_delta')}), VPD={analysis.get('vpd_kpa')} kPa\n"
+                    f"- Clima MCP: {forecast.get('condition')}, prob. lluvia={forecast.get('rain_probability')}%, "
+                    f"precipitación 6h={forecast.get('precip_next_6h_mm')} mm, viento={forecast.get('wind_speed_kmh')} km/h\n"
+                    f"- Hidrología/Suelo MCP: escurrimiento est.={forecast.get('estimated_runoff_mm')} mm, "
+                    f"riesgo escurrimiento={runoff_risk}%, humedad suelo sup.={surface_sm} m³/m³, "
+                    f"raíz={forecast.get('soil_moisture_root')} m³/m³, ET0 6h={forecast.get('et0_next_6h_mm')} mm\n"
+                    f"- Evaluación base: {recommended_cmd} ({agronomic_reason})"
+                )
+                try:
+                    ai_res = await asyncio.wait_for(
+                        _run_orchestrator_prompt(prompt, signal_id, parent_run=root_run),
+                        timeout=35.0,
                     )
-            except Exception as exc:
-                orchestrator_result["ai_error"] = str(exc)
+                    orchestrator_result.update(ai_res)
+                    txt_upper = (ai_res.get("reasoning") or "").upper()
+                    if "DECISION: NO_REGAR" in txt_upper:
+                        recommended_cmd = "no_regar"
+                    elif "DECISION: REGAR" in txt_upper and not rain_soon and runoff_risk < 65.0:
+                        recommended_cmd = "regar"
+                    orchestrator_result["recommended_command"] = recommended_cmd
+                    new_idx = rotate_api_key([orchestrator_agent, mqtt_agent, mcp_agent])
+                    if new_idx is not None:
+                        await _emit(
+                            "system",
+                            {
+                                "signal_id": signal_id,
+                                "level": "info",
+                                "message": f"Rotación preventiva de Gemini key -> #{new_idx}/{get_key_count()}",
+                                "gemini": {
+                                    "model": get_gemini_model(),
+                                    "key_count": get_key_count(),
+                                    "active_key_index": new_idx,
+                                },
+                            },
+                        )
+                except Exception as exc:
+                    orchestrator_result["ai_error"] = str(exc)
 
-        _last_pipeline["orchestrator"] = orchestrator_result
-        await _emit(
-            "agent_step",
-            {
-                "signal_id": signal_id,
+            _last_pipeline["orchestrator"] = orchestrator_result
+            orch_tokens = orchestrator_result.get("tokens") or {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0}
+            trajectory.append({
+                "step": 3,
                 "agent": "orchestrator_agent",
-                "stage": "orchestrator",
+                "role": f"Decisión IA ({orchestrator_result.get('mode')})",
+                "query": f"tools={[t['tool'] for t in orchestrator_result.get('tool_calls', [])]}",
                 "status": "completed",
-                "detail": f"Decisión: {recommended_cmd.upper()} ({orchestrator_result['mode']})",
-                "payload": orchestrator_result,
-            },
-        )
+                "tokens": orch_tokens.get("total_tokens", 0),
+                "token_detail": orch_tokens,
+            })
+            await _emit(
+                "agent_step",
+                {
+                    "signal_id": signal_id,
+                    "agent": "orchestrator_agent",
+                    "stage": "orchestrator",
+                    "status": "completed",
+                    "detail": f"Decisión: {recommended_cmd.upper()} ({orchestrator_result['mode']})",
+                    "payload": orchestrator_result,
+                },
+            )
 
-        # 5. MQTT Output via MQTT Agent
-        _last_pipeline["stage"] = "mqtt_out"
-        if _settings["auto_execute"]:
-            cmd_res = await asyncio.to_thread(send_irrigation_command, recommended_cmd)
-            out_data = {
-                "signal_id": signal_id,
-                "agent": "mqtt_agent",
-                "topic": MQTT_TOPIC_COMMAND,
-                "command": recommended_cmd,
-                "sent": cmd_res.get("success", False),
-                "detail": cmd_res.get("message", ""),
-                "auto_execute": True,
-            }
-        else:
-            out_data = {
-                "signal_id": signal_id,
-                "agent": "mqtt_agent",
-                "topic": MQTT_TOPIC_COMMAND,
-                "command": recommended_cmd,
-                "sent": False,
-                "detail": "Auto-ejecución desactivada; comando sugerido sin enviar.",
-                "auto_execute": False,
-            }
+            # 4. MQTT Output via MQTT Agent
+            _last_pipeline["stage"] = "mqtt_out"
+            with trace(
+                "4_mqtt_agent_command",
+                run_type="tool",
+                inputs={"topic": MQTT_TOPIC_COMMAND, "command": recommended_cmd, "auto_execute": _settings["auto_execute"]},
+                parent=root_run,
+            ) as s4_run:
+                if _settings["auto_execute"]:
+                    cmd_res = await asyncio.to_thread(send_irrigation_command, recommended_cmd)
+                    out_data = {
+                        "signal_id": signal_id,
+                        "agent": "mqtt_agent",
+                        "topic": MQTT_TOPIC_COMMAND,
+                        "command": recommended_cmd,
+                        "sent": cmd_res.get("success", False),
+                        "detail": cmd_res.get("message", ""),
+                        "auto_execute": True,
+                    }
+                else:
+                    out_data = {
+                        "signal_id": signal_id,
+                        "agent": "mqtt_agent",
+                        "topic": MQTT_TOPIC_COMMAND,
+                        "command": recommended_cmd,
+                        "sent": False,
+                        "detail": "Auto-ejecución desactivada; comando sugerido sin enviar.",
+                        "auto_execute": False,
+                    }
+                s4_run.set(outputs=out_data)
 
-        _last_pipeline["mqtt_out"] = out_data
-        _last_pipeline["stage"] = "completed"
-        await _emit("mqtt_out", out_data)
+            _last_pipeline["mqtt_out"] = out_data
+            trajectory.append({
+                "step": 4,
+                "agent": "mqtt_agent",
+                "role": "Publicación Comando MQTT",
+                "query": f"MQTT PUB {MQTT_TOPIC_COMMAND} -> {recommended_cmd}",
+                "status": "completed" if out_data.get("sent") else "skipped",
+                "tokens": 0,
+            })
+            _last_pipeline["stage"] = "completed"
+            root_run.set(
+                outputs={
+                    "command": recommended_cmd,
+                    "sent": out_data.get("sent"),
+                    "tokens": orch_tokens,
+                    "trajectory": trajectory,
+                }
+            )
+            await _emit("mqtt_out", {**out_data, "trajectory": trajectory, "token_stats": _token_stats.copy()})
 
 
 def _on_mqtt_sensor_message(entry: dict[str, Any]) -> None:
@@ -565,7 +719,15 @@ async def get_status() -> dict[str, Any]:
             "model": get_gemini_model(),
             "key_count": get_key_count(),
             "active_key_index": get_current_key_index() + 1,
+            "token_stats": _token_stats,
         },
+        "agents": [
+            {"name": "mcp_sensor_server", "type": "Server/Listener", "role": "MQTT Subscribe + VPD + Historial"},
+            {"name": "mcp_agent", "type": "ADK Agent", "role": "Weather & Geocoding MCP Client"},
+            {"name": "orchestrator_agent", "type": "ADK Agent", "role": "Decisión de Riego con Gemini 3.6"},
+            {"name": "mqtt_agent", "type": "ADK Agent", "role": "MQTT Publish Comandos ESP32"},
+        ],
+        "search_queries": _last_search_queries[-15:],
         "settings": _settings,
         "location": _location,
         "azure_maps_key": os.getenv("AZURE_MAPS_KEY", ""),
@@ -691,6 +853,15 @@ async def post_location(req: LocationRequest) -> dict[str, Any]:
     _location["latitude"] = lat
     _location["longitude"] = lon
     _location["name"] = resolved_name
+    if geo_res and geo_res.get("search_query"):
+        _last_search_queries.append({
+            "timestamp": time.time(),
+            "agent": "mcp_agent",
+            "tool": "reverse_geocode",
+            "query": geo_res["search_query"],
+        })
+        if len(_last_search_queries) > 30:
+            del _last_search_queries[:-30]
     await _emit(
         "system",
         {
@@ -701,6 +872,19 @@ async def post_location(req: LocationRequest) -> dict[str, Any]:
         },
     )
     return {"ok": True, "location": _location, "geocoding": geo_res}
+
+
+@app.get("/api/trajectory")
+async def get_trajectory() -> dict[str, Any]:
+    """Return agent inventory, latest trajectory, search queries, and token stats."""
+    return {
+        "agents_count": 3,
+        "adk_agents": ["mcp_agent", "orchestrator_agent", "mqtt_agent"],
+        "mcp_servers": ["mcp_sensor_server", "weather.py", "geocoding.py"],
+        "token_stats": _token_stats,
+        "last_trajectory": _last_pipeline.get("trajectory", []),
+        "search_queries": _last_search_queries[-15:],
+    }
 
 
 @app.post("/api/chat")

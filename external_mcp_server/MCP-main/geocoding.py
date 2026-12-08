@@ -55,6 +55,7 @@ async def reverse_geocode(latitude: float, longitude: float) -> str:
                     return json.dumps({
                         "error": False,
                         "provider": "azure_maps",
+                        "search_query": f"GET {AZURE_REVERSE_URL}?query={latitude},{longitude}",
                         "latitude": latitude,
                         "longitude": longitude,
                         "city": city,
@@ -94,6 +95,7 @@ async def reverse_geocode(latitude: float, longitude: float) -> str:
             return json.dumps({
                 "error": False,
                 "provider": "nominatim",
+                "search_query": f"GET {NOMINATIM_URL}?lat={latitude}&lon={longitude}",
                 "latitude": latitude,
                 "longitude": longitude,
                 "city": city,

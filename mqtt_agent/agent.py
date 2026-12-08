@@ -8,7 +8,6 @@ import os
 from dotenv import load_dotenv
 import paho.mqtt.client as mqtt
 from google.adk.agents import Agent
-from langsmith import traceable
 from gemini_config import get_gemini_model
 
 # Import sensor tools from MCP server
@@ -31,7 +30,6 @@ MQTT_PORT = int(os.getenv("MQTT_PORT", "8883"))
 MQTT_TOPIC_COMMAND = os.getenv("MQTT_TOPIC_COMMAND", "fadena/riego/cmd")
 
 
-@traceable(name="mqtt_send_command", run_type="tool")
 def send_irrigation_command(command: str) -> dict:
     """
     Send an irrigation command to the ESP32 device via MQTT.

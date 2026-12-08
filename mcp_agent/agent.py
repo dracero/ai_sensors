@@ -7,7 +7,6 @@ import os
 import json
 import asyncio
 from google.adk.agents import Agent
-from langsmith import traceable
 from gemini_config import get_gemini_model
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
@@ -77,7 +76,6 @@ async def get_real_weather_forecast(latitude: float = 33.7360, longitude: float 
 
 # Wrapper for the synchronous tool call if needed (ADK might need sync tools depending on runner, 
 # but ADK supports async tools too. We'll provide a sync wrapper just in case or usage via asyncio.run)
-@traceable(name="mcp_agronomic_weather", run_type="tool")
 async def get_agronomic_weather_mcp(
     latitude: float = -33.6795,
     longitude: float = -59.6669,
@@ -174,7 +172,6 @@ def get_weather_forecast_tool(
 
     return result
 
-@traceable(name="mcp_reverse_geocode", run_type="tool")
 async def reverse_geocode_mcp(latitude: float, longitude: float) -> dict:
     """Call the external Geocoding MCP Server to resolve coordinates into a region name."""
     server_params = StdioServerParameters(

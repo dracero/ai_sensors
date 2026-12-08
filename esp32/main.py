@@ -5,6 +5,7 @@ ESP32 + DHT22 - Sistema de riego IoT para Wokwi (EMQX Cloud TLS).
 import network
 import time
 import gc
+import ssl
 from machine import Pin
 import dht
 import ujson
@@ -90,7 +91,8 @@ def connect_mqtt():
     print(f"Connecting to MQTT Broker (Free RAM: {gc.mem_free()} B)...", end="")
 
     ssl_params = {
-        "server_hostname": MQTT_BROKER
+        "server_hostname": MQTT_BROKER,
+        "cert_reqs": ssl.CERT_NONE,
     }
 
     client = MQTTClient(
@@ -154,14 +156,27 @@ def main():
 
     while True:
         try:
+            if client is None:
+                client = connect_mqtt()
+                if client is None:
+                    print("MQTT reconnect failed. Retrying in 5 seconds...")
+                    time.sleep(5)
+                    continue
+
             client.check_msg()
 
             current_time = time.time()
 
             if current_time - last_publish >= publish_interval:
-                sensor.measure()
-                temp = sensor.temperature()
-                hum  = sensor.humidity()
+                try:
+                    sensor.measure()
+                    temp = sensor.temperature()
+                    hum  = sensor.humidity()
+                except OSError as dht_err:
+                    print(f"DHT22 read error: {dht_err}")
+                    last_publish = current_time
+                    time.sleep(0.1)
+                    continue
 
                 msg = ujson.dumps({
                     "temp"             : temp,
@@ -179,7 +194,7 @@ def main():
             time.sleep(0.1)
 
         except OSError as e:
-            print(f"Error: {e}")
+            print(f"MQTT Error: {e}")
             print("Attempting to reconnect...")
             try:
                 if client and client.sock:
@@ -189,7 +204,6 @@ def main():
             client = None
             gc.collect()
             time.sleep(5)
-            client = connect_mqtt()
 
 
 if __name__ == "__main__":
