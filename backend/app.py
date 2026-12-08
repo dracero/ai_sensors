@@ -19,7 +19,7 @@ from typing import Any
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import PlainTextResponse, StreamingResponse
+from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from langsmith import trace, traceable
 from pydantic import BaseModel
@@ -885,6 +885,28 @@ async def get_trajectory() -> dict[str, Any]:
         "last_trajectory": _last_pipeline.get("trajectory", []),
         "search_queries": _last_search_queries[-15:],
     }
+
+
+@app.get("/api/mobile/Mobile_FADENA.apk")
+async def download_mobile_apk():
+    """Serve the compiled Mobile_FADENA debug APK for direct phone installation over Wi-Fi."""
+    apk_path = (
+        Path(__file__).resolve().parent.parent.parent
+        / "Mobile_FADENA"
+        / "app"
+        / "build"
+        / "outputs"
+        / "apk"
+        / "debug"
+        / "app-debug.apk"
+    )
+    if not apk_path.is_file():
+        raise HTTPException(status_code=404, detail="Mobile_FADENA APK not found")
+    return FileResponse(
+        path=str(apk_path),
+        media_type="application/vnd.android.package-archive",
+        filename="Mobile_FADENA.apk",
+    )
 
 
 @app.get("/api/esp32/main.py", response_class=PlainTextResponse)
