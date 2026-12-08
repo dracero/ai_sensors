@@ -19,7 +19,7 @@ from typing import Any
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from langsmith import trace, traceable
 from pydantic import BaseModel
@@ -885,6 +885,15 @@ async def get_trajectory() -> dict[str, Any]:
         "last_trajectory": _last_pipeline.get("trajectory", []),
         "search_queries": _last_search_queries[-15:],
     }
+
+
+@app.get("/api/esp32/main.py", response_class=PlainTextResponse)
+async def get_esp32_ota_script() -> str:
+    """Serve esp32/main.py over HTTP for MicroPython OTA updates."""
+    script_path = Path(__file__).resolve().parent.parent / "esp32" / "main.py"
+    if not script_path.is_file():
+        raise HTTPException(status_code=404, detail="esp32/main.py not found")
+    return script_path.read_text(encoding="utf-8")
 
 
 @app.post("/api/chat")

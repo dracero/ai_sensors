@@ -1,0 +1,16 @@
+{
+  "name": "Riego IoT Móvil",
+  "short_name": "Riego IoT",
+  "start_url": "/movil",
+  "display": "standalone",
+  "background_color": "#070b14",
+  "theme_color": "#0f172a",
+  "description": "Monitor de temperatura, humedad y control de riego ESP32 en tiempo real",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}

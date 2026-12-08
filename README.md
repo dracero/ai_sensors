@@ -308,9 +308,36 @@ Asegúrate de que los topics coincidan en todos los archivos:
 
 #### Opción B: Hardware físico
 
-1. Instala MicroPython en tu ESP32
-2. Copia `esp32/main.py` al ESP32 usando herramientas como `ampy` o Thonny
-3. Reinicia el ESP32
+1. Instala MicroPython en tu ESP32 (v1.23+ con soporte TLS).
+2. La primera vez, sube `.env` (con `WIFI_SSID`, `WIFI_PASSWORD`, credenciales MQTT y `WEBREPL_PASS`) y `esp32/main.py` por USB usando `mpremote` o Thonny.
+3. Reinicia el ESP32.
+
+#### Actualizaciones por OTA (Wi-Fi sin cables)
+
+El código `esp32/main.py` soporta dos métodos de actualización remota:
+
+1. **Vía WebREPL (puerto `8266`, método usado en este proyecto)**:
+   - Al conectarse al Wi-Fi, el ESP32 habilita WebREPL con la clave `WEBREPL_PASS` del `.env` en flash.
+   - Para subir una nueva versión desde tu PC en la misma red Wi-Fi:
+     ```bash
+     python3 /ruta/a/webrepl_cli.py -p TU_WEBREPL_PASS esp32/main.py 192.168.0.37:/main.py
+     ```
+   - Luego envía el comando MQTT `reset` al topic `fadena/riego/cmd` (o desde la app web) para reiniciar la placa con el nuevo código.
+2. **Vía MQTT + HTTP (`ota:<url>`)**:
+   - El backend expone el script actualizado en `GET /api/esp32/main.py`.
+   - Enviando `ota:http://<IP-DE-TU-PC>:8000/api/esp32/main.py` al topic `fadena/riego/cmd`, el ESP32 descarga el archivo, valida la sintaxis con `compile()`, lo guarda en `/main.py` y se reinicia automáticamente.
+
+### App Móvil para Celular (`/movil` + Bluetooth BLE)
+
+1. **App Web Móvil (PWA en tiempo real por Wi-Fi)**:
+   - Con `npm run dev` o `uvicorn` corriendo en tu PC, abre desde el navegador de tu celular:
+     ```text
+     http://<IP-DE-TU-PC>:8000/movil
+     ```
+     *(o `:4321/movil` en modo desarrollo).*
+   - Muestra temperatura, humedad, VPD, estado de la bomba, gráfico en vivo, última decisión de Gemini 3.6 y botones táctiles para regar/detener. Se puede instalar en la pantalla de inicio (*Agregar a pantalla de inicio*).
+2. **Lectura por Bluetooth BLE**:
+   - El ESP32 anuncia el nombre **`ESP32-Riego-IoT`** con el servicio estándar *Environmental Sensing* (`0x181A`, temperatura `0x2A6E` y humedad `0x2A6F`), legible desde el botón BLE de `/movil` (en HTTPS/localhost) o con apps móviles como **nRF Connect**.
 
 > **Importante**: El **CLI (`Paso 2`)** y la **App Full Stack (`Paso 3`)** son modos alternativos. No los ejecutes a la vez sobre los mismos tópicos para evitar que dos orquestadores envíen comandos simultáneos al ESP32.
 

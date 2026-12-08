@@ -1,0 +1,349 @@
+---
+const apiBase = import.meta.env.PUBLIC_API_URL || '';
+---
+
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#0f172a" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <title>Riego IoT · App Móvil</title>
+    <style>
+      :root {
+        --bg: #070b14;
+        --card: #0f172a;
+        --card2: #162036;
+        --border: #24324d;
+        --text: #f1f5f9;
+        --muted: #94a3b8;
+        --cyan: #38bdf8;
+        --emerald: #34d399;
+        --rose: #fb7185;
+        --amber: #fbbf24;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        font-family: Inter, system-ui, -apple-system, sans-serif;
+        background: radial-gradient(circle at top, #10203d 0%, var(--bg) 60%);
+        color: var(--text);
+        min-height: 100dvh;
+        padding: 16px 16px 32px;
+      }
+      .wrap {
+        max-width: 480px;
+        margin: 0 auto;
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+      }
+      .header {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 10px;
+      }
+      .header h1 {
+        margin: 0;
+        font-size: 1.15rem;
+        font-weight: 700;
+      }
+      .status-chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 0.76rem;
+        font-weight: 600;
+        padding: 6px 10px;
+        border-radius: 999px;
+        background: var(--card);
+        border: 1px solid var(--border);
+      }
+      .dot {
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        background: var(--amber);
+      }
+      .dot.ok { background: var(--emerald); box-shadow: 0 0 8px var(--emerald); }
+      .dot.err { background: var(--rose); }
+      .hero-grid {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 12px;
+      }
+      .hero-card {
+        background: var(--card);
+        border: 1px solid var(--border);
+        border-radius: 18px;
+        padding: 18px 16px;
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+      .hero-label {
+        font-size: 0.78rem;
+        color: var(--muted);
+        text-transform: uppercase;
+        letter-spacing: 0.06em;
+      }
+      .hero-val {
+        font-size: 2.15rem;
+        font-weight: 800;
+        font-variant-numeric: tabular-nums;
+      }
+      .temp-color { color: var(--rose); }
+      .hum-color { color: var(--cyan); }
+      .card {
+        background: var(--card);
+        border: 1px solid var(--border);
+        border-radius: 16px;
+        padding: 14px 16px;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+      .info-row {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        font-size: 0.88rem;
+      }
+      .info-row span:first-child { color: var(--muted); }
+      .info-row strong { font-weight: 700; }
+      .actions {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 10px;
+      }
+      .btn {
+        border: 1px solid var(--border);
+        background: var(--card2);
+        color: var(--text);
+        border-radius: 14px;
+        padding: 14px 12px;
+        font-size: 0.92rem;
+        font-weight: 700;
+        cursor: pointer;
+        text-align: center;
+      }
+      .btn.green {
+        background: rgba(52, 211, 153, 0.16);
+        border-color: var(--emerald);
+        color: var(--emerald);
+      }
+      .btn.blue {
+        background: rgba(56, 189, 248, 0.16);
+        border-color: var(--cyan);
+        color: var(--cyan);
+        grid-column: 1 / -1;
+      }
+      .reasoning {
+        font-size: 0.83rem;
+        line-height: 1.45;
+        color: #cbd5e1;
+      }
+      .footer-link {
+        text-align: center;
+        font-size: 0.8rem;
+        color: var(--cyan);
+        text-decoration: none;
+        margin-top: 4px;
+      }
+    </style>
+  </head>
+  <body>
+    <main class="wrap">
+      <header class="header">
+        <h1>🌱 Riego IoT Móvil</h1>
+        <div class="status-chip">
+          <span id="conn-dot" class="dot"></span>
+          <span id="conn-text">Conectando...</span>
+        </div>
+      </header>
+
+      <section class="hero-grid">
+        <article class="hero-card">
+          <span class="hero-label">Temperatura</span>
+          <span id="m-temp" class="hero-val temp-color">--.-°C</span>
+        </article>
+        <article class="hero-card">
+          <span class="hero-label">Humedad</span>
+          <span id="m-hum" class="hero-val hum-color">--.-%</span>
+        </article>
+      </section>
+
+      <section class="card">
+        <div class="info-row">
+          <span>Bomba / Relay</span>
+          <strong id="m-relay">--</strong>
+        </div>
+        <div class="info-row">
+          <span>VPD (Estrés hídrico)</span>
+          <strong id="m-vpd">-- kPa</strong>
+        </div>
+        <div class="info-row">
+          <span>Ubicación</span>
+          <strong id="m-loc">--</strong>
+        </div>
+        <div class="info-row">
+          <span>Última lectura</span>
+          <strong id="m-time">--:--:--</strong>
+        </div>
+      </section>
+
+      <section class="card">
+        <span class="hero-label">Gráfico reciente (Temp / Hum)</span>
+        <svg id="m-chart" viewBox="0 0 400 90" width="100%" height="90" preserveAspectRatio="none">
+          <text x="10" y="50" fill="#64748b" font-size="12">Esperando lecturas...</text>
+        </svg>
+      </section>
+
+      <section class="card">
+        <span class="hero-label">Última decisión IA (Gemini 3.6)</span>
+        <div id="m-reason" class="reasoning">Esperando análisis del Orchestrator Agent...</div>
+      </section>
+
+      <section class="actions">
+        <button id="m-regar" class="btn green" type="button">💧 Regar</button>
+        <button id="m-detener" class="btn" type="button">⏸️ Detener</button>
+        <button id="m-ble" class="btn blue" type="button">📶 Conectar directo por Bluetooth (BLE)</button>
+      </section>
+
+      <a class="footer-link" href="/">Ver Pipeline Multi-Agente completo →</a>
+    </main>
+
+    <script define:vars={{ apiBase }}>
+      const API_BASE =
+        apiBase ||
+        (window.location.port === '4321'
+          ? `${window.location.protocol}//${window.location.hostname}:8000`
+          : window.location.origin);
+
+      const el = (id) => document.getElementById(id);
+      const pts = [];
+
+      function fmtTime(ts) {
+        if (!ts) return '--:--:--';
+        return new Date(ts * 1000).toLocaleTimeString();
+      }
+
+      function renderChart() {
+        const svg = el('m-chart');
+        if (pts.length < 2) return;
+        const w = 400, h = 90, pad = 8;
+        const slice = pts.slice(-20);
+        const stepX = (w - pad * 2) / Math.max(1, slice.length - 1);
+        const pathFor = (key, minV, maxV) =>
+          slice
+            .map((p, i) => {
+              const v = Number(p[key] ?? 0);
+              const norm = Math.min(1, Math.max(0, (v - minV) / (maxV - minV)));
+              const x = pad + i * stepX;
+              const y = h - pad - norm * (h - pad * 2);
+              return `${i === 0 ? 'M' : 'L'}${x.toFixed(1)},${y.toFixed(1)}`;
+            })
+            .join(' ');
+        svg.innerHTML = `
+          <path d="${pathFor('humidity', 0, 100)}" fill="none" stroke="#38bdf8" stroke-width="2.5" stroke-linecap="round" />
+          <path d="${pathFor('temperature', 0, 50)}" fill="none" stroke="#fb7185" stroke-width="2.5" stroke-linecap="round" />
+        `;
+      }
+
+      function updateSensor(s) {
+        if (!s) return;
+        if (s.temperature != null) el('m-temp').textContent = `${Number(s.temperature).toFixed(1)}°C`;
+        if (s.humidity != null) el('m-hum').textContent = `${Number(s.humidity).toFixed(1)}%`;
+        el('m-vpd').textContent = s.vpd_kpa != null ? `${s.vpd_kpa} kPa` : '-- kPa';
+        el('m-relay').textContent = s.irrigation_active ? 'ACTIVA' : 'APAGADA';
+        if (s.last_update) el('m-time').textContent = fmtTime(s.last_update);
+        if (s.temperature != null && s.humidity != null) {
+          pts.push(s);
+          renderChart();
+        }
+      }
+
+      function connectSSE() {
+        const sse = new EventSource(`${API_BASE}/api/stream`);
+        sse.onopen = () => {
+          el('conn-dot').className = 'dot ok';
+          el('conn-text').textContent = 'En vivo (Wi-Fi)';
+        };
+        sse.onerror = () => {
+          el('conn-dot').className = 'dot err';
+          el('conn-text').textContent = 'Reconectando...';
+        };
+        sse.addEventListener('snapshot', (e) => {
+          const snap = JSON.parse(e.data).data;
+          if (snap.location) el('m-loc').textContent = snap.location.name || '--';
+          if (Array.isArray(snap.history)) {
+            pts.length = 0;
+            snap.history.forEach((h) => pts.push(h));
+            renderChart();
+          }
+          updateSensor(snap.sensor);
+          if (snap.last_pipeline?.orchestrator?.reasoning) {
+            el('m-reason').textContent = snap.last_pipeline.orchestrator.reasoning;
+          }
+        });
+        sse.addEventListener('mqtt_in', (e) => {
+          const d = JSON.parse(e.data).data;
+          updateSensor(d.payload || d);
+        });
+        sse.addEventListener('agent_step', (e) => {
+          const d = JSON.parse(e.data).data;
+          if (d.stage === 'orchestrator' && d.status === 'completed' && d.payload?.reasoning) {
+            el('m-reason').textContent = d.payload.reasoning;
+          }
+        });
+      }
+
+      async function sendCmd(cmd) {
+        await fetch(`${API_BASE}/api/command`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ command: cmd }),
+        });
+      }
+
+      el('m-regar').addEventListener('click', () => sendCmd('regar'));
+      el('m-detener').addEventListener('click', () => sendCmd('no_regar'));
+
+      el('m-ble').addEventListener('click', async () => {
+        if (!navigator.bluetooth) {
+          alert('Web Bluetooth requiere HTTPS o localhost en Chrome Android. En red local usa la lectura Wi-Fi en vivo o la app nRF Connect (servicio 0x181A).');
+          return;
+        }
+        try {
+          const dev = await navigator.bluetooth.requestDevice({
+            filters: [{ name: 'ESP32-Riego-IoT' }],
+            optionalServices: [0x181a],
+          });
+          const server = await dev.gatt.connect();
+          const svc = await server.getPrimaryService(0x181a);
+          const tempChar = await svc.getCharacteristic(0x2a6e);
+          const humChar = await svc.getCharacteristic(0x2a6f);
+
+          const readBoth = async () => {
+            const tv = await tempChar.readValue();
+            const hv = await humChar.readValue();
+            const t = tv.getInt16(0, true) / 100;
+            const h = hv.getUint16(0, true) / 100;
+            updateSensor({ temperature: t, humidity: h, last_update: Date.now() / 1000, irrigation_active: false });
+          };
+          await readBoth();
+          el('conn-dot').className = 'dot ok';
+          el('conn-text').textContent = 'BLE conectado';
+          setInterval(readBoth, 5000);
+        } catch (err) {
+          alert(`Error BLE: ${err}`);
+        }
+      });
+
+      connectSSE();
+    </script>
+  </body>
+</html>
